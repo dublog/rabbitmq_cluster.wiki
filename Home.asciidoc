@@ -1,0 +1,141 @@
+
+rabbitmq 集群运行的前提：
+1、集群所有节点必须运行相同的erlang及rabbitmq版本
+2、hostname解析，节点之间通过域名相互通信，本文为3个node的集群，采用配置hosts的形式。
+
+
+rabbitmq 端口及用途
+ 5672 客户端连接用途
+15672 web管理接口
+25672 集群通信用途
+
+rabbitmq 集群节点之间是如何相互认证的：
+通过Erlang Cookie，相当于共享秘钥的概念，长度任意，只要所有节点都一致即可。
+rabbitmq server在启动的时候，erlang VM会自动创建一个随机的cookie文件。
+cookie文件的位置： /var/lib/rabbitmq/.erlang.cookie 或者/root/.erlang.cookie
+我们的放在：/root/.erlang.cookie
+为保证cookie的完全一致，采用从一个节点copy的方式。
+
+
+
+1. 安装erlang 
+yum install erlang
+
+安装依赖环境
+yum -y install make gcc gcc-c++ kernel-devel m4 ncurses-devel openssl-devel unixODBC-devel
+
+下载 Erlang 20.3
+wget http://erlang.org/download/otp_src_20.3.tar.gz
+
+解压
+tar -xvzf otp_src_20.3.tar.gz
+
+配置、编译、安装
+./configure --prefix=/usr/local/erlang --with-ssl -enable-threads -enable-smmp-support -enable-kernel-poll --enable-hipe --without-javac
+make
+make install
+
+配置profile
+echo "export PATH=$PATH:/usr/local/erlang/bin" >> /etc/profile
+source /etc/profile
+echo $PATH
+
+检验erl
+erl
+
+2.安装 rabbitmq
+
+获取安装包
+wget http://www.rabbitmq.com/releases/rabbitmq-server/v3.6.15/rabbitmq-server-generic-unix-3.6.15.tar.xz
+
+xz -d rabbitmq-server-generic-unix-3.6.15.tar.xz
+tar -xvf rabbitmq-server-generic-unix-3.6.3.tar
+cd rabbitmq_server-3.6.3
+cd sbin/
+
+
+rabbitmq 相关命令
+启用web管理界面
+./rabbitmq-plugins enable rabbitmq_management
+
+启动
+./rabbitmq-server -detached
+
+添加用户
+./rabbitmqctl
+ add_user rabbitmq rabbitmq
+
+设置权限
+./rabbitmqctl set_user_tags rabbitmq
+
+
+浏览器访问
+ip:15672
+
+3.rabbitmq 集群配置
+	a.设置hosts解析,所有节点配置相同
+	vim /etc/hosts
+	增加
+	192.168.128.101 rabbitmq_101
+	192.168.128.102 rabbitmq_102
+	
+	b.设置节点间认证的cookie
+	拷贝其中一台到别的机器上
+	scp /root/.erlang.cookie 192.168.128.102:~
+	
+	c.启动独立的单机版rabbitmq broker节点
+	在每台机器上运行
+	rabbitmq-server -detached
+	查看broker的状态
+	rabbitmqctl status
+	查看broker的集群状态
+	rabbitmqctl cluster_status
+	
+	d.创建broker集群
+	为了把集群中的3歌节点联系起来，我们把192.168.128.102加入到192.168.128.101的集群
+	在192.168.128.102上执行
+	stop rabbitmq
+	然后加到192.168.128.101的集群（join cluster会隐式的重置该节点，并删除该节点上所有的资源和数据）
+	rabbitmqctl join_cluster rabbitmq@rabbitmq_101
+	然后查看集群状态里有了2个node
+	rabbitmqctl start_app
+	rabbitmqctl cluster_status
+	
+	修改集群的名字为 rabbitmq_cluster_a1(默认是第一个node的名字)
+	rabbitmqctl set_cluster_name rabbitmq_cluster_a1
+
+	e.重启集群，在每台机器执行
+	rabbitmqctl stop
+	rabbitmq-server -detached
+	重启集群，观察集群的运行状态变化
+	
+	重点注意
+	当整个集群down掉时，最后一个down机的节点必须第一个启动到在线状态
+	如果不是这样，节点会等待30s等最后的磁盘节点恢复状态，然后失败。
+	如果最后下线的节点不能上线，可以通过 forget_cluster_node 指令来踢出集群。
+	
+	如果所有的节点不受控制的同时宕机，比如掉电，进入所有的节点都会认为其他节点比自己宕机的要晚
+	即自己先宕机，这种情况下可以使用force_boot指令来启动一个节点
+
+	
+4.打破集群
+	当一个节点不属于这个集群的时候，我们需要显式的踢出
+	可以通过本地或者远程的方式
+	rabbitmqctl stop_app
+	rabbitmqctl reset
+	rabbitmqctl start_app
+	rabbitmqctl cluster_status
+	
+5.客户端连接集群测试
+	通过web管理页面或者通过rabbitmqadmin命令进行
+	创建队列
+	发布消息
+	创建用户
+	创建policy等的测试
+	http://192.168.128.101:15672/
+	
+	
+	
+参考网站：
+https://blog.csdn.net/xuyaqun/article/details/50957254
+https://blog.csdn.net/jxdl6655/article/details/78194191
